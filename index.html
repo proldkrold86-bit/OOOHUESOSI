@@ -2174,7 +2174,7 @@ function init() {
   initCloud();
 
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('sw.js').catch(()=>{});
+    navigator.serviceWorker.register('sw.js?v=20261231-3').then(reg => reg.update()).catch(()=>{});
   }
 }
 init();
