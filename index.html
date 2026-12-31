@@ -292,9 +292,12 @@ body.hide-amounts .bar-value::after,body.hide-amounts .privacy-amount::after{con
   .bottom-nav,.app-header,.date-bar,.toast-container,.modal-overlay,.lock-overlay,#rainCanvas,body::before{display:none!important}
   .card,.summary,.person-card,.big-stat{box-shadow:none!important;border-color:#999!important;background:#fff!important;color:#000!important}
 }
+
+#authGate{position:fixed;inset:0;z-index:99999;background:rgba(5,5,12,.97);display:none;align-items:center;justify-content:center;padding:20px}#authGate .auth-card{width:min(420px,100%);background:#10101c;border:1px solid var(--a1);box-shadow:0 0 30px #b026ff33;border-radius:14px;padding:24px;color:var(--text)}#authGate h2{color:var(--a2);font-size:18px;margin-bottom:8px}#authGate p{color:var(--muted);font-size:12px;line-height:1.5;margin-bottom:16px}#authGate input{width:100%;margin:7px 0;padding:13px;background:#08080f;border:1px solid #44405a;border-radius:7px;color:#fff;font-size:14px}#authGate button{width:100%;margin-top:9px;padding:12px;border:1px solid var(--a1);border-radius:7px;background:#21132f;color:#fff;font-weight:700;cursor:pointer}#authGate button.secondary{background:transparent;border-color:#49435d;color:var(--muted)}#authMessage{min-height:20px;margin-top:12px;color:var(--warn);font-size:12px}
 </style>
 </head>
 <body data-theme="violet">
+<div id="authGate"><div class="auth-card"><h2>☁️ ДОСТУП К БУХГАЛТЕРИИ</h2><p>Войди или создай аккаунт. Данные в облаке будут доступны только после авторизации.</p><input id="authEmail" type="email" autocomplete="username" placeholder="Email"><input id="authPassword" type="password" autocomplete="current-password" placeholder="Пароль (не менее 6 символов)"><button id="authSubmit" onclick="submitAuth()">ВОЙТИ</button><button class="secondary" id="authToggle" onclick="toggleAuthMode()">СОЗДАТЬ АККАУНТ</button><div id="authMessage"></div></div></div>
 <canvas id="rainCanvas"></canvas>
 
 <header class="app-header">
@@ -570,6 +573,51 @@ let cloudReady = false;
 let cloudLoading = false;
 let localChangesDuringCloudLoad = false;
 let pendingRemoteDuringLoad = null;
+let authMode = 'login';
+let currentAuthUser = null;
+function showAuthGate(message='') {
+  cloudReady = false;
+  const gate = document.getElementById('authGate');
+  if (gate) gate.style.display = 'flex';
+  const msg = document.getElementById('authMessage');
+  if (msg) msg.textContent = message;
+  setSyncStatus('☁️ ВОЙТИ', 'err');
+}
+function toggleAuthMode() {
+  authMode = authMode === 'login' ? 'signup' : 'login';
+  document.getElementById('authSubmit').textContent = authMode === 'login' ? 'ВОЙТИ' : 'ЗАРЕГИСТРИРОВАТЬСЯ';
+  document.getElementById('authToggle').textContent = authMode === 'login' ? 'СОЗДАТЬ АККАУНТ' : 'УЖЕ ЕСТЬ АККАУНТ — ВОЙТИ';
+  document.getElementById('authPassword').autocomplete = authMode === 'login' ? 'current-password' : 'new-password';
+}
+async function submitAuth() {
+  const email = document.getElementById('authEmail').value.trim();
+  const password = document.getElementById('authPassword').value;
+  const msg = document.getElementById('authMessage');
+  const btn = document.getElementById('authSubmit');
+  if (!email || password.length < 6) { msg.textContent = 'Укажи email и пароль минимум из 6 символов.'; return; }
+  btn.disabled = true; msg.textContent = 'Подключение…';
+  try {
+    let result;
+    if (authMode === 'signup') {
+      result = await window.__financeSupabaseClient.auth.signUp({email, password});
+      if (result.error) throw result.error;
+      if (!result.data.session) { msg.textContent = 'Аккаунт создан. Проверь почту и подтверди email, затем войди.'; return; }
+    } else {
+      result = await window.__financeSupabaseClient.auth.signInWithPassword({email, password});
+      if (result.error) throw result.error;
+    }
+    currentAuthUser = result.data.user || result.data.session?.user || null;
+    if (!currentAuthUser) {
+      const sessionResult = await window.__financeSupabaseClient.auth.getSession();
+      currentAuthUser = sessionResult.data.session?.user || null;
+    }
+    if (!currentAuthUser) throw new Error('Не удалось получить пользователя. Проверь подтверждение email.');
+    document.getElementById('authGate').style.display = 'none';
+    await initCloud();
+  } catch (e) { msg.textContent = e.message || 'Ошибка авторизации'; }
+  finally { btn.disabled = false; }
+}
+
 
 function setSyncStatus(text, cls) {
   const el = document.getElementById('syncStatus');
@@ -606,6 +654,7 @@ function saveData() {
         .from('finance_state')
         .upsert({
           id: 'shared',
+          owner_id: currentAuthUser.id,
           state: data,
           updated_at: new Date().toISOString(),
           _client: CLIENT_ID
@@ -692,6 +741,7 @@ async function initCloud() {
         .from('finance_state')
         .upsert({
           id: 'shared',
+          owner_id: currentAuthUser.id,
           state: data,
           updated_at: new Date().toISOString(),
           _client: CLIENT_ID
