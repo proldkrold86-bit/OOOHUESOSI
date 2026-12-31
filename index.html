@@ -2221,10 +2221,20 @@ function init() {
   switchTab('dashboard');
   resetLockTimer();
 
-  initCloud();
+  // Only authenticated users may access the shared finance row.
+  window.__financeSupabaseClient.auth.getSession().then(({data: sessionData, error}) => {
+    if (error) { showAuthGate(error.message); return; }
+    currentAuthUser = sessionData.session?.user || null;
+    if (currentAuthUser) {
+      document.getElementById('authGate').style.display = 'none';
+      initCloud();
+    } else {
+      showAuthGate();
+    }
+  }).catch(e => showAuthGate(e.message));
 
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('sw.js?v=20261231-3').then(reg => reg.update()).catch(()=>{});
+    navigator.serviceWorker.register('sw.js?v=20261231-4').then(reg => reg.update()).catch(()=>{});
   }
 }
 init();
