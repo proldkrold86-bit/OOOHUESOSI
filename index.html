@@ -501,7 +501,7 @@ const SUPABASE_URL = 'https://gvbtuyxtmjjzawxfxacd.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_Mh315opMjsecMPd1Fxcadw_LOq--lKh';
 const CLIENT_ID = 'c_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
-const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+window.__financeSupabaseClient = window.__financeSupabaseClient || window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const AVATAR_COLORS = ['#b026ff','#00fff5','#00ff88','#ff2d8e','#ffcc00','#e879f9'];
 const MEMES_MINUS = [
   '😬 Месяц в минусе. Не айс.',
@@ -602,7 +602,7 @@ function saveData() {
   setSyncStatus('☁️ ⏳', '');
   saveTimer = setTimeout(async () => {
     try {
-      const { error } = await supabase
+      const { error } = await window.__financeSupabaseClient
         .from('finance_state')
         .upsert({
           id: 'shared',
@@ -628,7 +628,7 @@ async function initCloud() {
   setSyncStatus('☁️ …', '');
 
   // Сначала подписываемся, но не разрешаем запись до окончания первичной загрузки.
-  supabase
+  window.__financeSupabaseClient
     .channel('finance_state_channel')
     .on(
       'postgres_changes',
@@ -656,7 +656,7 @@ async function initCloud() {
     });
 
   try {
-    const { data: rows, error } = await supabase
+    const { data: rows, error } = await window.__financeSupabaseClient
       .from('finance_state')
       .select('*')
       .eq('id', 'shared')
@@ -688,7 +688,7 @@ async function initCloud() {
     // Не перезаписываем уже существующую запись без необходимости: другой клиент
     // мог обновить её сразу после SELECT, но до установки Realtime-подписки.
     if (shouldUpload || recurringChanged) {
-      const { error: saveError } = await supabase
+      const { error: saveError } = await window.__financeSupabaseClient
         .from('finance_state')
         .upsert({
           id: 'shared',
