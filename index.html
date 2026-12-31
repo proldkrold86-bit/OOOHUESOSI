@@ -669,7 +669,40 @@ function saveData() {
   }, 300);
 }
 
+async function requireAuthenticatedUser() {
+  try {
+    const { data: sessionData, error: sessionError } =
+      await window.__financeSupabaseClient.auth.getSession();
+    const session = sessionData && sessionData.session;
+    if (sessionError || !session || !session.access_token) {
+      currentAuthUser = null;
+      return null;
+    }
+
+    // Validate the stored JWT with Supabase Auth before touching finance_state.
+    const { data: userData, error: userError } =
+      await window.__financeSupabaseClient.auth.getUser(session.access_token);
+    if (userError || !userData || !userData.user || !userData.user.id) {
+      currentAuthUser = null;
+      return null;
+    }
+
+    currentAuthUser = userData.user;
+    return currentAuthUser;
+  } catch (error) {
+    currentAuthUser = null;
+    console.warn('Сессия Supabase не подтверждена:', error);
+    return null;
+  }
+}
+
 async function initCloud() {
+  // Hard guard: never query finance_state as the anonymous "anon" role.
+  const verifiedUser = await requireAuthenticatedUser();
+  if (!verifiedUser) {
+    showAuthGate('Сначала войди в аккаунт, чтобы открыть облачные финансовые данные.');
+    return;
+  }
   cloudReady = false;
   cloudLoading = true;
   localChangesDuringCloudLoad = false;
@@ -2222,10 +2255,8 @@ function init() {
   resetLockTimer();
 
   // Only authenticated users may access the shared finance row.
-  window.__financeSupabaseClient.auth.getSession().then(({data: sessionData, error}) => {
-    if (error) { showAuthGate(error.message); return; }
-    currentAuthUser = sessionData.session?.user || null;
-    if (currentAuthUser) {
+  requireAuthenticatedUser().then(user => {
+    if (user) {
       document.getElementById('authGate').style.display = 'none';
       initCloud();
     } else {
@@ -2234,7 +2265,7 @@ function init() {
   }).catch(e => showAuthGate(e.message));
 
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('sw.js?v=20261231-4').then(reg => reg.update()).catch(()=>{});
+    navigator.serviceWorker.register('sw.js?v=20261231-5').then(reg => reg.update()).catch(()=>{});
   }
 }
 init();
