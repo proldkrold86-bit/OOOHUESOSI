@@ -57,7 +57,10 @@ body[data-theme="light"]::before{display:none}
 .app-header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;position:relative;z-index:1}
 .app-header h1{font-size:14px;letter-spacing:2px;color:#fff;text-shadow:0 0 8px var(--a1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:800}
 body[data-theme="light"] .app-header h1{color:#1a1a2e}
-.header-actions{display:flex;gap:6px;flex-shrink:0}
+.header-actions{display:flex;gap:6px;flex-shrink:0;align-items:center}
+.sync-dot{font-size:11px;padding:4px 6px;border-radius:2px;border:1px solid var(--muted);color:var(--muted);white-space:nowrap}
+.sync-dot.ok{border-color:var(--positive);color:var(--positive)}
+.sync-dot.err{border-color:var(--negative);color:var(--negative)}
 .icon-btn{background:rgba(15,15,24,.8);border:1px solid var(--a1);color:var(--a1);width:36px;height:36px;border-radius:2px;font-size:15px;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:transform .15s}
 .icon-btn:active{transform:scale(.94)}
 .icon-btn.danger{border-color:var(--negative);color:var(--negative)}
@@ -279,14 +282,10 @@ body[data-theme="light"] .bottom-nav{background:rgba(255,255,255,.97);border-top
 .nav-btn.active{color:var(--a2)}
 .nav-btn.active span{color:var(--a2)}
 
-body.hide-amounts .total-value,body.hide-amounts .stat-value,body.hide-amounts .tx-amount,
-body.hide-amounts .cat-sum,body.hide-amounts .cat-amount,body.hide-amounts .income-share-amount,
-body.hide-amounts .income-share-pct,body.hide-amounts .goal-pct,body.hide-amounts .goal-info,
-body.hide-amounts .budget-status{color:transparent!important;text-shadow:none!important;position:relative;user-select:none}
-body.hide-amounts .total-value::after,body.hide-amounts .stat-value::after,body.hide-amounts .tx-amount::after,
-body.hide-amounts .cat-sum::after,body.hide-amounts .cat-amount::after,body.hide-amounts .income-share-amount::after,
-body.hide-amounts .income-share-pct::after,body.hide-amounts .goal-pct::after,body.hide-amounts .goal-info::after,
-body.hide-amounts .budget-status::after{content:'•••';color:var(--a1);position:absolute;left:0;top:0;text-shadow:0 0 8px var(--a1)}
+body.hide-amounts .income-share-pct,body.hide-amounts .goal-pct,
+body.hide-amounts .bar-value,body.hide-amounts .privacy-amount{color:transparent!important;text-shadow:none!important;position:relative;user-select:none}
+body.hide-amounts .income-share-pct::after,body.hide-amounts .goal-pct::after,
+body.hide-amounts .bar-value::after,body.hide-amounts .privacy-amount::after{content:'•••';color:var(--a1);position:absolute;left:0;top:0;text-shadow:0 0 8px var(--a1)}
 
 @media print{
   body{padding:10px;background:#fff;color:#000}
@@ -301,6 +300,7 @@ body.hide-amounts .budget-status::after{content:'•••';color:var(--a1);posi
 <header class="app-header">
   <h1>&gt; БУХГАЛТЕРИЯ_</h1>
   <div class="header-actions">
+    <span class="sync-dot" id="syncStatus" title="Статус синхронизации">☁️ …</span>
     <button class="icon-btn" id="eyeBtn" onclick="toggleAmounts()" title="Скрыть суммы">👁</button>
     <button class="icon-btn" onclick="lockNow()" title="Заблокировать">🔒</button>
   </div>
@@ -479,7 +479,7 @@ body.hide-amounts .budget-status::after{content:'•••';color:var(--a1);posi
         <button class="data-btn blue" id="installBtn" onclick="installApp()" style="display:none">📲 Установить приложение</button>
       </div>
       <input type="file" id="importFile" style="display:none">
-      <div class="hint">CSV: date,person,type,amount,category</div>
+      <div class="hint">Данные синхронизируются в облаке (Supabase) между всеми устройствами в реальном времени.</div>
     </div>
   </section>
 </main>
@@ -493,9 +493,15 @@ body.hide-amounts .budget-status::after{content:'•••';color:var(--a1);posi
   <button class="nav-btn" data-tab="settings" onclick="switchTab('settings')">⚙️<span>Настройки</span></button>
 </nav>
 
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
 'use strict';
 const STORAGE_KEY = 'finance_tracker_v2';
+const SUPABASE_URL = 'https://gvbtuyxtmjjzawxfxacd.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_Mh315opMjsecMPd1Fxcadw_LOq--lKh';
+const CLIENT_ID = 'c_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+
+const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const AVATAR_COLORS = ['#b026ff','#00fff5','#00ff88','#ff2d8e','#ffcc00','#e879f9'];
 const MEMES_MINUS = [
   '😬 Месяц в минусе. Не айс.',
@@ -552,32 +558,181 @@ function normalizeData(d) {
   return d;
 }
 
-function loadData() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return defaultData();
-    return normalizeData(JSON.parse(raw));
-  } catch (e) { return defaultData(); }
-}
-function saveData() { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); } catch(e){} }
-
-let data = loadData();
+/* ===== SUPABASE SYNC ===== */
+let data = defaultData();
 let currentTab = 'dashboard';
 let amountsHidden = false;
 let lockTimer = null;
 let lastActivity = 0;
 let deferredPrompt = null;
+let saveTimer = null;
+let cloudReady = false;
+let cloudLoading = false;
+let localChangesDuringCloudLoad = false;
+let pendingRemoteDuringLoad = null;
 
+function setSyncStatus(text, cls) {
+  const el = document.getElementById('syncStatus');
+  if (!el) return;
+  el.textContent = text;
+  el.className = 'sync-dot' + (cls ? ' ' + cls : '');
+}
+
+function loadLocal() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) return normalizeData(JSON.parse(raw));
+  } catch (e) {}
+  return null;
+}
+
+function saveLocal() {
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); } catch (e) {}
+}
+
+function saveData() {
+  saveLocal();
+  // Пока идёт первичная загрузка, не отправляем локальное состояние в облако:
+  // иначе оно может затереть уже существующие данные.
+  if (!cloudReady) {
+    if (cloudLoading) localChangesDuringCloudLoad = true;
+    return;
+  }
+  if (saveTimer) clearTimeout(saveTimer);
+  setSyncStatus('☁️ ⏳', '');
+  saveTimer = setTimeout(async () => {
+    try {
+      const { error } = await supabase
+        .from('finance_state')
+        .upsert({
+          id: 'shared',
+          state: data,
+          updated_at: new Date().toISOString(),
+          _client: CLIENT_ID
+        });
+      if (error) throw error;
+      setSyncStatus('☁️ OK', 'ok');
+    } catch (err) {
+      console.error('Ошибка сохранения в Supabase:', err);
+      setSyncStatus('☁️ ⚠️', 'err');
+      toast('Нет связи с облаком. Сохранено локально.', 'error', 2500);
+    }
+  }, 300);
+}
+
+async function initCloud() {
+  cloudReady = false;
+  cloudLoading = true;
+  localChangesDuringCloudLoad = false;
+  pendingRemoteDuringLoad = null;
+  setSyncStatus('☁️ …', '');
+
+  // Сначала подписываемся, но не разрешаем запись до окончания первичной загрузки.
+  supabase
+    .channel('finance_state_channel')
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'finance_state' },
+      (payload) => {
+        if (!payload.new || payload.new._client === CLIENT_ID) return;
+        if (cloudLoading) {
+          pendingRemoteDuringLoad = payload.new;
+          return;
+        }
+        if (payload.new.state) {
+          data = normalizeData(payload.new.state);
+          saveLocal();
+          renderCurrent();
+          setSyncStatus('☁️ OK', 'ok');
+        }
+      }
+    )
+    .subscribe((status) => {
+      if (status === 'SUBSCRIBED' && cloudReady) {
+        setSyncStatus('☁️ OK', 'ok');
+      } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+        setSyncStatus('☁️ ⚠️', 'err');
+      }
+    });
+
+  try {
+    const { data: rows, error } = await supabase
+      .from('finance_state')
+      .select('*')
+      .eq('id', 'shared')
+      .limit(1);
+    if (error) throw error;
+
+    const remote = rows && rows.length ? rows[0] : null;
+    const queued = pendingRemoteDuringLoad;
+
+    let shouldUpload = false;
+    if (localChangesDuringCloudLoad) {
+      // Изменения пользователя, сделанные во время загрузки, сохраняем как приоритетные.
+      shouldUpload = true;
+    } else if (queued && queued.state && (!remote ||
+      new Date(queued.updated_at || 0).getTime() > new Date(remote.updated_at || 0).getTime())) {
+      data = normalizeData(queued.state);
+    } else if (remote && remote.state) {
+      data = normalizeData(remote.state);
+    } else {
+      data = loadLocal() || defaultData();
+      shouldUpload = true;
+    }
+
+    cloudLoading = false;
+    // Регулярные операции создаём только после того, как получили актуальное состояние.
+    const recurringChanged = ensureRecurringForMonth(currentMonthStr());
+    saveLocal();
+
+    // Не перезаписываем уже существующую запись без необходимости: другой клиент
+    // мог обновить её сразу после SELECT, но до установки Realtime-подписки.
+    if (shouldUpload || recurringChanged) {
+      const { error: saveError } = await supabase
+        .from('finance_state')
+        .upsert({
+          id: 'shared',
+          state: data,
+          updated_at: new Date().toISOString(),
+          _client: CLIENT_ID
+        });
+      if (saveError) throw saveError;
+    }
+
+    cloudReady = true;
+    setSyncStatus('☁️ OK', 'ok');
+    renderCurrent();
+  } catch (err) {
+    console.error('Ошибка начальной загрузки Supabase:', err);
+    cloudLoading = false;
+    cloudReady = false;
+    setSyncStatus('☁️ ⚠️', 'err');
+    const local = loadLocal();
+    if (local && !localChangesDuringCloudLoad) data = local;
+    ensureRecurringForMonth(currentMonthStr());
+    saveLocal();
+    renderCurrent();
+  }
+}
+
+/* ===== UTILS ===== */
 function uid(){ return Date.now().toString(36) + Math.random().toString(36).slice(2,7); }
 function h(s){ return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
-function fmt(n){ return Number(n||0).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2})+' ₽'; }
+function fmt(n){ return '<span class=\"privacy-amount\">'+Number(n||0).toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2})+' ₽</span>'; }
 function fmtShort(n){
   if (Math.abs(n)>=1000000) return (n/1000000).toFixed(1)+'M';
   if (Math.abs(n)>=1000) return (n/1000).toFixed(1)+'k';
   return Math.round(n)+'';
 }
-function todayStr(){ return new Date().toISOString().slice(0,10); }
-function currentMonthStr(){ return new Date().toISOString().slice(0,7); }
+function localDateStr(date = new Date()){
+  const y = date.getFullYear();
+  const m = String(date.getMonth()+1).padStart(2,'0');
+  const d = String(date.getDate()).padStart(2,'0');
+  return y+'-'+m+'-'+d;
+}
+function localMonthStr(date = new Date()){ return localDateStr(date).slice(0,7); }
+function todayStr(){ return localDateStr(); }
+function currentMonthStr(){ return localMonthStr(); }
 function rnd(a){ return a[Math.floor(Math.random()*a.length)]; }
 function getPerson(id){ return data.people.find(p=>p.id===id); }
 function getCatName(id){ const c=data.categories.find(x=>x.id===id); return c?c.name:'Другое'; }
@@ -797,7 +952,7 @@ function toggleAmounts() {
 
 /* ===== RECURRING ===== */
 function ensureRecurringForMonth(monthStr) {
-  if (!data.recurring || !data.recurring.length) return;
+  if (!data.recurring || !data.recurring.length) return false;
   if (!data.recurringApplied) data.recurringApplied = {};
   if (!data.recurringApplied[monthStr]) data.recurringApplied[monthStr] = [];
   const [y,m] = monthStr.split('-').map(Number);
@@ -816,6 +971,7 @@ function ensureRecurringForMonth(monthStr) {
     changed = true;
   });
   if (changed) saveData();
+  return changed;
 }
 function addRecurring() {
   const name = document.getElementById('recName').value.trim();
@@ -866,6 +1022,7 @@ function switchTab(name) {
   window.scrollTo(0,0);
 }
 function renderCurrent() {
+  if (isLocked()) return;
   if (currentTab === 'dashboard') renderDashboard();
   else if (currentTab === 'tracker') renderTracker();
   else if (currentTab === 'earnings') renderEarnings();
@@ -1030,7 +1187,6 @@ function renderDashboard() {
 
   if (st.bal < 0) html += '<div class="meme-box" style="background:rgba(232,121,249,.1);color:#e879f9;padding:12px 14px;border-radius:2px;margin-bottom:12px;font-size:13px;border-left:3px solid #e879f9;font-weight:700">'+rnd(MEMES_MINUS)+'</div>';
 
-  // apartment reminder
   const apt = data.apartment.months[month];
   if (apt && apt.monthlyCost > 0) {
     let req = 0, paid = 0;
@@ -1046,7 +1202,6 @@ function renderDashboard() {
     }
   }
 
-  // upcoming payments
   const up = getUpcomingPayments();
   if (up.length) {
     html += '<div class="card"><div class="card-title">⏰ Ближайшие платежи</div>';
@@ -1058,13 +1213,12 @@ function renderDashboard() {
     html += '</div>';
   }
 
-  // 7 days
   const days7 = [];
   const today = new Date();
   const dayNames = ['Вс','Пн','Вт','Ср','Чт','Пт','Сб'];
   for (let i=6;i>=0;i--) {
     const d = new Date(today); d.setDate(d.getDate()-i);
-    const ds = d.toISOString().slice(0,10);
+    const ds = localDateStr(d);
     const s = (data.transactions[ds]||[]).filter(t=>t.type==='expense').reduce((a,t)=>a+t.amount,0);
     days7.push({ s, label: dayNames[d.getDay()] });
   }
@@ -1077,7 +1231,6 @@ function renderDashboard() {
   });
   html += '</div></div>';
 
-  // top cats
   const top = Object.entries(st.cats).sort((a,b)=>b[1]-a[1]).slice(0,5);
   if (top.length) {
     html += '<div class="card"><div class="card-title">Топ категорий</div>';
@@ -1087,7 +1240,6 @@ function renderDashboard() {
     html += '</div>';
   }
 
-  // budgets
   const bEntries = Object.entries(data.budgets).filter(([,v])=>v>0);
   if (bEntries.length) {
     html += '<div class="card"><div class="card-title">Бюджеты</div>';
@@ -1104,7 +1256,6 @@ function renderDashboard() {
     html += '</div>';
   }
 
-  // goals
   if (data.goals.length) {
     html += '<div class="card"><div class="card-title">🎯 Цели</div>';
     data.goals.forEach(g => {
@@ -1120,7 +1271,6 @@ function renderDashboard() {
     html += '</div>';
   }
 
-  // income shares
   if (st.inc > 0) {
     html += '<div class="card"><div class="card-title">Доли дохода</div>';
     data.people.forEach(p => {
@@ -1135,7 +1285,6 @@ function renderDashboard() {
     html += '</div>';
   }
 
-  // psychology
   const psy = getPsychology(month);
   if (psy) {
     html += '<div class="card"><div class="card-title">🧠 Психология трат</div>'+
@@ -1144,7 +1293,6 @@ function renderDashboard() {
       '</div>';
   }
 
-  // recent
   const recent = [];
   Object.entries(data.transactions).forEach(([date, list]) => list.forEach(t => recent.push(Object.assign({}, t, { date }))));
   recent.sort((a,b)=> b.date.localeCompare(a.date) || String(b.createdAt||'').localeCompare(String(a.createdAt||'')));
@@ -1187,7 +1335,7 @@ function changeDay(d) {
   const el = document.getElementById('datePicker');
   const cur = new Date((el.value || todayStr()) + 'T00:00:00');
   cur.setDate(cur.getDate() + d);
-  el.value = cur.toISOString().slice(0,10);
+  el.value = localDateStr(cur);
   renderTracker();
 }
 function setToday() {
@@ -1370,7 +1518,7 @@ function changeEarnDay(d) {
   const el = document.getElementById('earnDatePicker');
   const cur = new Date((el.value || todayStr()) + 'T00:00:00');
   cur.setDate(cur.getDate() + d);
-  el.value = cur.toISOString().slice(0,10);
+  el.value = localDateStr(cur);
   renderEarnings();
 }
 function setEarnToday() {
@@ -1419,7 +1567,7 @@ function changeAptMonth(d) {
   const el = document.getElementById('monthPicker');
   const cur = new Date((el.value || currentMonthStr()) + '-01T00:00:00');
   cur.setMonth(cur.getMonth() + d);
-  el.value = cur.toISOString().slice(0,7);
+  el.value = localMonthStr(cur);
   renderApartment();
 }
 function setAptCurrentMonth() {
@@ -1427,14 +1575,64 @@ function setAptCurrentMonth() {
   renderApartment();
 }
 function ensureAptMonth(month) {
-  if (!data.apartment.months[month]) data.apartment.months[month] = { monthlyCost:0, shares:{}, contributions:[] };
+  if (!data.apartment.months[month]) data.apartment.months[month] = { monthlyCost:0, shares:{}, contributions:[], peopleIds:[] };
   const am = data.apartment.months[month];
   if (!am.shares) am.shares = {};
   if (!am.contributions) am.contributions = [];
-  const n = data.people.length || 1;
-  data.people.forEach(p => {
-    if (!am.shares[p.id]) am.shares[p.id] = { mode:'percent', value: Math.round(100/n*100)/100 };
+
+  const currentIds = data.people.map(p => p.id);
+  // Для старых записей peopleIds ещё не существовал — восстанавливаем список
+  // по сохранённым долям, включая уже удалённых участников.
+  const previousIds = Array.isArray(am.peopleIds) ? am.peopleIds.slice() : Object.keys(am.shares);
+  const newIds = currentIds.filter(id => !previousIds.includes(id) || !am.shares[id]);
+  const removedIds = previousIds.filter(id => !currentIds.includes(id));
+  const removedPercent = removedIds.some(id => am.shares[id] && am.shares[id].mode === 'percent');
+  const membershipChanged = newIds.length > 0 || removedIds.length > 0;
+
+  // Удаляем устаревшие доли, чтобы они не участвовали в будущих расчётах.
+  removedIds.forEach(id => { delete am.shares[id]; });
+
+  if (membershipChanged) {
+    const retainedPercentIds = currentIds.filter(id =>
+      previousIds.includes(id) && am.shares[id] && am.shares[id].mode === 'percent'
+    );
+    newIds.forEach(id => { am.shares[id] = { mode:'percent', value:0 }; });
+
+    const percentIds = retainedPercentIds.concat(newIds);
+    if (percentIds.length && (newIds.length || removedPercent)) {
+      const newShare = 100 / percentIds.length;
+      const targetForNew = newShare * newIds.length;
+      const targetForOld = Math.max(0, 100 - targetForNew);
+      const oldTotal = retainedPercentIds.reduce((sum,id) => sum + Math.max(0, Number(am.shares[id].value) || 0), 0);
+      let allocated = 0;
+
+      retainedPercentIds.forEach((id, index) => {
+        const oldValue = Math.max(0, Number(am.shares[id].value) || 0);
+        const raw = oldTotal > 0
+          ? targetForOld * oldValue / oldTotal
+          : (retainedPercentIds.length ? targetForOld / retainedPercentIds.length : 0);
+        const value = index === retainedPercentIds.length - 1
+          ? Math.round((targetForOld - allocated) * 100) / 100
+          : Math.round(raw * 100) / 100;
+        am.shares[id].value = value;
+        allocated += value;
+      });
+
+      newIds.forEach((id, index) => {
+        const value = index === newIds.length - 1
+          ? Math.round((targetForNew - newShare * (newIds.length - 1)) * 100) / 100
+          : Math.round(newShare * 100) / 100;
+        am.shares[id].value = value;
+      });
+    }
+  }
+
+  // Защита старых записей и долей, которых нет в snapshot.
+  const n = currentIds.length || 1;
+  currentIds.forEach(id => {
+    if (!am.shares[id]) am.shares[id] = { mode:'percent', value: Math.round(100/n*100)/100 };
   });
+  am.peopleIds = currentIds;
   return am;
 }
 function saveMonthlyCost() {
@@ -1656,7 +1854,7 @@ function addPerson() {
 async function deletePerson(id) {
   const p = getPerson(id);
   if (!p) return;
-  const ok = await confirmModal('Удалить участника?', '«'+p.name+'» будет удалён. Транзакции останутся с пометкой «?».');
+  const ok = await confirmModal('Удалить участника?', '«'+p.name+'» будет удалён.');
   if (!ok) return;
   data.people = data.people.filter(x=>x.id!==id);
   saveData();
@@ -1708,7 +1906,7 @@ async function renameCategory(id) {
 async function deleteCategory(id) {
   const c = data.categories.find(x=>x.id===id);
   if (!c) return;
-  const ok = await confirmModal('Удалить категорию?', '«'+c.name+'» будет удалена. Транзакции получат «Другое».');
+  const ok = await confirmModal('Удалить категорию?', '«'+c.name+'» будет удалена.');
   if (!ok) return;
   data.categories = data.categories.filter(x=>x.id!==id);
   delete data.budgets[id];
@@ -1825,6 +2023,56 @@ function importData() {
   };
   inp.click();
 }
+function parseCSVRows(input) {
+  const text = String(input || '').replace(/^\uFEFF/, '');
+  // Определяем разделитель по первой строке, не считая разделители внутри кавычек.
+  let semicolons = 0, commas = 0, inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '"') {
+      if (inQuotes && text[i+1] === '"') { i++; continue; }
+      inQuotes = !inQuotes;
+    } else if (!inQuotes && (ch === '\n' || ch === '\r')) break;
+    else if (!inQuotes && ch === ';') semicolons++;
+    else if (!inQuotes && ch === ',') commas++;
+  }
+  const delimiter = semicolons >= commas && semicolons > 0 ? ';' : ',';
+  const rows = [];
+  let row = [], cell = '', quoted = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '"') {
+      if (quoted && text[i+1] === '"') { cell += '"'; i++; }
+      else quoted = !quoted;
+    } else if (ch === delimiter && !quoted) {
+      row.push(cell); cell = '';
+    } else if ((ch === '\n' || ch === '\r') && !quoted) {
+      if (ch === '\r' && text[i+1] === '\n') i++;
+      row.push(cell); cell = '';
+      if (row.some(value => value.trim() !== '')) rows.push(row);
+      row = [];
+    } else {
+      cell += ch;
+    }
+  }
+  row.push(cell);
+  if (row.some(value => value.trim() !== '')) rows.push(row);
+  return rows;
+}
+
+function parseCSVAmount(value) {
+  let s = String(value == null ? '' : value).trim();
+  s = s.replace(/[\s\u00A0\u202F]/g, '').replace(/[^0-9,.-]/g, '');
+  const comma = s.lastIndexOf(',');
+  const dot = s.lastIndexOf('.');
+  if (comma > dot) s = s.replace(/\./g, '').replace(',', '.');
+  else if (dot > comma) s = s.replace(/,/g, '');
+  else if (comma !== -1) s = s.replace(/,/g, '.');
+  const n = Number(s);
+  return Number.isFinite(n) ? n : NaN;
+}
+
 function importCSV() {
   const inp = document.getElementById('importFile');
   inp.value = '';
@@ -1834,31 +2082,33 @@ function importCSV() {
     if (!f) return;
     const rd = new FileReader();
     rd.onload = e => {
-      const text = e.target.result;
-      const lines = text.split(/\r?\n/).filter(Boolean);
+      const rows = parseCSVRows(e.target.result);
       let added = 0;
-      lines.forEach((line, idx) => {
-        if (idx === 0 && /date/i.test(line)) return;
-        const parts = line.split(/[;,]/).map(s => s.trim().replace(/^"|"$/g,''));
+      rows.forEach((parts, idx) => {
+        if (idx === 0 && /date/i.test(parts[0] || '')) return;
         if (parts.length < 4) return;
-        const [date, personName, type, amountStr, catName] = parts;
+        const date = String(parts[0] || '').trim();
+        const personName = String(parts[1] || '').trim();
+        const type = String(parts[2] || '').trim().toLowerCase();
+        const amount = parseCSVAmount(parts[3]);
+        const catName = String(parts[4] || '').trim();
+        const note = String(parts[5] || '').trim();
         if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return;
-        const amount = parseFloat(amountStr.replace(',','.'));
-        if (isNaN(amount) || amount <= 0) return;
+        if (!Number.isFinite(amount) || amount <= 0) return;
         if (type !== 'income' && type !== 'expense') return;
-        let person = data.people.find(p => p.name.toLowerCase() === (personName||'').toLowerCase());
+        let person = data.people.find(p => p.name.toLowerCase() === personName.toLowerCase());
         if (!person) {
           person = { id:'p'+uid(), name: personName || 'Без имени', incomePercent:0, avatar:null, status:'' };
           data.people.push(person);
         }
         let catId = null;
         if (type === 'expense') {
-          let cat = data.categories.find(c => c.name.toLowerCase() === (catName||'').toLowerCase());
+          let cat = data.categories.find(c => c.name.toLowerCase() === catName.toLowerCase());
           if (!cat) cat = data.categories.find(c => c.id === 'other') || data.categories[0];
           catId = cat ? cat.id : 'other';
         }
         if (!data.transactions[date]) data.transactions[date] = [];
-        const tx = { id:uid(), personId:person.id, type, amount, createdAt:new Date().toISOString() };
+        const tx = { id:uid(), personId:person.id, type, amount, note, createdAt:new Date().toISOString() };
         if (catId) tx.category = catId;
         data.transactions[date].push(tx);
         added++;
@@ -1872,9 +2122,8 @@ function importCSV() {
   inp.click();
 }
 async function resetAll() {
-  const ok = await confirmModal('Сбросить всё?', 'Все данные (люди, транзакции, квартира, цели, настройки) будут удалены безвозвратно.');
+  const ok = await confirmModal('Сбросить всё?', 'Все данные в облаке и на устройстве будут удалены.');
   if (!ok) return;
-  localStorage.removeItem(STORAGE_KEY);
   data = defaultData();
   saveData();
   toast('Сброшено','success');
@@ -1899,11 +2148,11 @@ window.addEventListener('beforeinstallprompt', e => {
 
 /* ===== INIT ===== */
 function init() {
+  const local = loadLocal();
+  if (local) data = local;
   document.body.setAttribute('data-theme', data.settings.theme || 'violet');
   applyI18n();
-  ensureRecurringForMonth(currentMonthStr());
 
-  // search listeners
   ['searchQuery','searchType','searchPerson','searchCat','searchStart','searchEnd'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.addEventListener('input', runSearch);
@@ -1922,10 +2171,10 @@ function init() {
   switchTab('dashboard');
   resetLockTimer();
 
+  initCloud();
+
   if ('serviceWorker' in navigator) {
-    window.addEventListener('load', () => {
-      navigator.serviceWorker.register('sw.js').catch(()=>{});
-    });
+    navigator.serviceWorker.register('sw.js').catch(()=>{});
   }
 }
 init();
