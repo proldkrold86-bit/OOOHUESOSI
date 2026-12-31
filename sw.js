@@ -1,4 +1,4 @@
-const CACHE = 'finance-tracker-v3-20261231';
+const CACHE = 'finance-tracker-v4-20261231';
 const ASSETS = ['./', './index.html', './manifest.json', './icon.svg'];
 
 self.addEventListener('install', e => {
